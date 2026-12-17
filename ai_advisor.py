@@ -1,34 +1,99 @@
+import os
+from dotenv import load_dotenv
+from google import genai
+
+
+# Load API key from .env file
+load_dotenv()
+
+API_KEY = os.getenv("GEMINI_API_KEY")
+
 
 def generate_advice(units, total_bill, previous_units=None):
 
-    advice = []
+    # Basic validation
+    if units <= 0:
+        return ["Please enter electricity units greater than zero."]
 
-    if previous_units is not None and previous_units > 0:
-        change = ((units - previous_units) / previous_units) * 100
+    if total_bill < 0:
+        return ["Please enter a valid bill amount."]
 
-        if change > 0:
-            advice.append(
-                f"Your electricity consumption increased by {change:.2f}%."
-            )
-        elif change < 0:
-            advice.append(
-                f"Your electricity consumption decreased by {abs(change):.2f}%."
-            )
-        else:
-            advice.append("Your electricity consumption remained unchanged.")
+    # Check API key
+    if not API_KEY:
+        return ["Gemini API key not found. Please check your .env file."]
 
-    average_cost = total_bill / units if units > 0 else 0
+    try:
+        client = genai.Client(api_key=API_KEY)
 
-    advice.append(
-        f"Your average total bill cost per unit is Rs. {average_cost:.2f}."
-    )
+        average_cost = total_bill / units
 
-    advice.append(
-        "Consider using energy-efficient appliances and switching off unused lights and fans."
-    )
+        prompt = f"""
+You are WattWise AI, an electricity bill analysis
+and energy-saving advisor for households in Pakistan.
 
-    advice.append(
-        "Avoid running high-power appliances unnecessarily during peak hours."
-    )
+Analyze these electricity bill details:
 
-    return advice
+Units consumed: {units}
+Total bill: Rs. {total_bill}
+Average total bill cost per unit: Rs. {average_cost:.2f}
+Previous month units: {previous_units}
+
+Please provide:
+1. A simple explanation of electricity consumption.
+2. Whether consumption increased or decreased, if previous units exist.
+3. Five practical electricity-saving recommendations.
+4. Suggestions suitable for Pakistani households.
+
+Use simple English and clear bullet points.
+
+Important:
+The average total bill cost per unit includes possible taxes
+and other charges. Do not present it as the official electricity tariff.
+Do not invent exact savings amounts.
+"""
+
+        response = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=prompt
+        )
+
+        if response.text:
+            return [response.text]
+
+        return ["Gemini did not return a response. Please try again."]
+
+    except Exception as error:
+        return [f"Gemini AI error: {error}"]
+# def generate_advice(units, total_bill, previous_units=None):
+
+#     advice = []
+
+#     if previous_units is not None and previous_units > 0:
+#         change = ((units - previous_units) / previous_units) * 100
+
+#         if change > 0:
+#             advice.append(
+#                 f"Your electricity consumption increased by {change:.2f}%."
+#             )
+#         elif change < 0:
+#             advice.append(
+#                 f"Your electricity consumption decreased by {abs(change):.2f}%."
+#             )
+#         else:
+#             advice.append("Your electricity consumption remained unchanged.")
+
+#     average_cost = total_bill / units if units > 0 else 0
+
+#     advice.append(
+#         f"Your average total bill cost per unit is Rs. {average_cost:.2f}."
+#     )
+
+#     advice.append(
+#         "Consider using energy-efficient appliances and switching off unused lights and fans."
+#     )
+
+#     advice.append(
+#         "Avoid running high-power appliances unnecessarily during peak hours."
+#     )
+
+#     return advice
