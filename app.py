@@ -4,7 +4,7 @@ import plotly.express as px
 import pandas as pd
 
 from calculations import analyze_bill
-from ai_advisor import generate_advice
+from ai_advisor import generate_advice, extract_bill_details
 from database import create_database, save_bill, get_all_bills
 from bill_reader import read_pdf_bill
 
@@ -166,6 +166,21 @@ if "selected_page" not in st.session_state:
 if "extracted_bill_text" not in st.session_state:
     st.session_state.extracted_bill_text = ""
 
+if "extracted_bill_details" not in st.session_state:
+    st.session_state.extracted_bill_details = {}
+
+if "billing_month_input" not in st.session_state:
+    st.session_state.billing_month_input = "January"
+
+if "units_input" not in st.session_state:
+    st.session_state.units_input = 0
+
+if "total_bill_input" not in st.session_state:
+    st.session_state.total_bill_input = 0.0
+
+if "previous_units_input" not in st.session_state:
+    st.session_state.previous_units_input = 0
+
 
 # ==================================================
 # HELPER FUNCTIONS
@@ -245,6 +260,31 @@ def navigate_to(page):
 
     st.session_state.selected_page = page
     st.rerun()
+
+
+def number_value(value, default=0):
+
+    try:
+
+        if value is None:
+            return default
+
+        cleaned = (
+            str(value)
+            .replace(",", "")
+            .replace("Rs.", "")
+            .replace("Rs", "")
+            .strip()
+        )
+
+        if not cleaned:
+            return default
+
+        return float(cleaned)
+
+    except (ValueError, TypeError):
+
+        return default
 
 
 # ==================================================
@@ -445,7 +485,7 @@ elif selected_page == "Analyze Bill":
     )
 
     # ----------------------------------------------
-    # PDF DRAG AND DROP UPLOAD
+    # PDF UPLOAD
     # ----------------------------------------------
 
     section_heading("Upload Your Electricity Bill")
@@ -457,35 +497,79 @@ elif selected_page == "Analyze Bill":
         key="bill_pdf_upload"
     )
 
+    if uploaded_file is not None:
 
-from ai_advisor import extract_bill_details
+        st.success(f"Uploaded successfully: {uploaded_file.name}")
 
-if uploaded_file is not None:
+        if st.button("Extract Bill Information", type="primary"):
 
-    st.success(f"Uploaded successfully: {uploaded_file.name}")
+            with st.spinner(
+                "Reading PDF and extracting bill details using Gemini..."
+            ):
 
-    if st.button("Extract Bill Information", type="primary"):
+                extracted_text = read_pdf_bill(uploaded_file)
 
-        with st.spinner("Reading PDF and extracting bill details using Gemini..."):
+                st.session_state.extracted_bill_text = extracted_text
 
-            extracted_text = read_pdf_bill(uploaded_file)
+                if extracted_text and not extracted_text.startswith("Error"):
 
-            st.session_state.extracted_bill_text = extracted_text
+                    details = extract_bill_details(extracted_text)
 
-            if extracted_text and not extracted_text.startswith("Error"):
+                    if "error" in details:
 
-                details = extract_bill_details(extracted_text)
+                        st.error(details["error"])
 
-                if "error" in details:
-                    st.error(details["error"])
+                    else:
 
-                else:
-                    st.session_state.extracted_bill_details = details
-                    st.write("DEBUG - Gemini extracted information:", details)
-                    st.success("Bill information extracted successfully!")
+                        months = [
+                            "January", "February", "March", "April",
+                            "May", "June", "July", "August",
+                            "September", "October", "November", "December"
+                        ]
 
-            else:
-                st.error(extracted_text)
+                        extracted_month = str(
+                            details.get("billing_month") or ""
+                        )
+
+                        matching_month = next(
+                            (
+                                month for month in months
+                                if month.lower() in extracted_month.lower()
+                            ),
+                            None
+                        )
+
+                        extracted_units = int(
+                            number_value(details.get("units"))
+                        )
+
+                        extracted_previous = int(
+                            number_value(details.get("previous_units"))
+                        )
+
+                        extracted_total = number_value(
+                            details.get("total_bill")
+                        )
+
+                        # Store values for the form widgets
+                        if matching_month:
+
+                            st.session_state["billing_month_input"] = matching_month
+
+                        st.session_state["units_input"] = extracted_units
+
+                        st.session_state["previous_units_input"] = extracted_previous
+
+                        st.session_state["total_bill_input"] = extracted_total
+
+                        st.session_state.extracted_bill_details = details
+
+                        st.success(
+                            "Bill information extracted successfully!"
+                        )
+
+                        # Refresh the page to show extracted values
+                        st.rerun()
 
     if st.session_state.extracted_bill_text:
 
@@ -497,13 +581,13 @@ if uploaded_file is not None:
         )
 
         st.caption(
-            "Review the extracted text and enter the correct values in the form below."
+            "Review the extracted information and enter the correct values in the form below."
         )
 
     st.divider()
 
     # ----------------------------------------------
-    # MANUAL BILL DETAILS
+    # MANUAL BILL DETAILS FORM
     # ----------------------------------------------
 
     section_heading("Enter Bill Information")
@@ -522,14 +606,15 @@ if uploaded_file is not None:
 
             billing_month = st.selectbox(
                 "Billing Month",
-                months
+                months,
+                key="billing_month_input"
             )
 
             units = st.number_input(
                 "Electricity Units Consumed (kWh)",
                 min_value=0,
                 step=1,
-                value=0
+                key="units_input"
             )
 
         with col2:
@@ -538,14 +623,14 @@ if uploaded_file is not None:
                 "Total Bill Amount (Rs.)",
                 min_value=0.0,
                 step=100.0,
-                value=0.0
+                key="total_bill_input"
             )
 
             previous_units = st.number_input(
                 "Previous Month Units",
                 min_value=0,
                 step=1,
-                value=0
+                key="previous_units_input"
             )
 
         submitted = st.form_submit_button(
@@ -553,6 +638,10 @@ if uploaded_file is not None:
             type="primary",
             use_container_width=True
         )
+
+    # ----------------------------------------------
+    # BILL ANALYSIS
+    # ----------------------------------------------
 
     if submitted:
 
@@ -603,7 +692,6 @@ if uploaded_file is not None:
                     "Your electricity bill has been analyzed successfully!"
                 )
 
-                # Refresh dashboard data
                 df = get_records()
 
             except Exception as error:
