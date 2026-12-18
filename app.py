@@ -1,11 +1,11 @@
-
 import streamlit as st
 import plotly.express as px
 import pandas as pd
+import html
 
-from calculations import analyze_bill
+from calculations import analyze_bill, summarize_history, bill_changes
 from ai_advisor import generate_advice, extract_bill_details
-from database import create_database, save_bill, get_all_bills
+from database import create_database, save_bill, get_all_bills, delete_bill
 from bill_reader import read_pdf_bill
 
 
@@ -163,6 +163,10 @@ if "bill_advice" not in st.session_state:
 if "selected_page" not in st.session_state:
     st.session_state.selected_page = "Dashboard"
 
+# Apply a page change requested by navigate_to() before the menu is created
+if "pending_page" in st.session_state:
+    st.session_state.selected_page = st.session_state.pop("pending_page")
+
 if "extracted_bill_text" not in st.session_state:
     st.session_state.extracted_bill_text = ""
 
@@ -258,7 +262,8 @@ def show_advice(advice_list):
 
 def navigate_to(page):
 
-    st.session_state.selected_page = page
+    # Store the target; it is applied before the sidebar menu is created
+    st.session_state.pending_page = page
     st.rerun()
 
 
@@ -598,6 +603,19 @@ elif selected_page == "Analyze Bill":
         "September", "October", "November", "December"
     ]
 
+    # Hint: the latest saved bill, to help fill in Previous Month Units
+    if not df.empty:
+
+        latest_saved = df.iloc[-1]
+
+        st.caption(
+            f"Your latest saved bill: {latest_saved['billing_month']} "
+            f"({int(latest_saved['units']):,} kWh, "
+            f"Rs. {latest_saved['total_bill']:,.0f}). If that was last month, "
+            "use its units as Previous Month Units and the bill will be "
+            "compared with it."
+        )
+
     with st.form("bill_analysis_form"):
 
         col1, col2 = st.columns(2)
@@ -661,10 +679,22 @@ elif selected_page == "Analyze Bill":
 
             try:
 
+                # Compare with the last saved bill when its units match
+                # the Previous Month Units entered in the form
+                previous_bill = None
+
+                if not df.empty:
+
+                    last_saved = df.iloc[-1]
+
+                    if int(last_saved["units"]) == int(previous_units):
+                        previous_bill = float(last_saved["total_bill"])
+
                 result = analyze_bill(
                     units,
                     total_bill,
-                    previous_units
+                    previous_units,
+                    previous_bill
                 )
 
                 st.session_state.bill_result = result
@@ -756,6 +786,34 @@ elif selected_page == "Analyze Bill":
 
                 st.info(
                     "Your electricity usage is unchanged."
+                )
+
+        if result.get("bill_change") is not None:
+
+            bill_change = result["bill_change"]
+            bill_difference = result["bill_difference"]
+
+            if bill_change > 0:
+
+                st.warning(
+                    f"Your bill increased by {bill_change}% "
+                    f"(Rs. {bill_difference:,.0f} more) compared with "
+                    "your last saved bill."
+                )
+
+            elif bill_change < 0:
+
+                st.success(
+                    f"Your bill decreased by {abs(bill_change)}% "
+                    f"(Rs. {abs(bill_difference):,.0f} less) compared with "
+                    "your last saved bill."
+                )
+
+            else:
+
+                st.info(
+                    "Your bill amount is unchanged compared with "
+                    "your last saved bill."
                 )
 
         st.write("")
@@ -880,8 +938,157 @@ elif selected_page == "Bill History":
             mime="text/csv"
         )
 
-    else:
+        # ------------------------------------------
+        # HISTORY SUMMARY
+        # ------------------------------------------
 
+        history_records = df.to_dict("records")
+        summary = summarize_history(history_records)
+
+        st.write("")
+
+        section_heading("History Summary")
+
+        h1, h2, h3, h4 = st.columns(4)
+
+        with h1:
+            metric_card(
+                "BILLS SAVED",
+                summary["count"],
+                "In your history"
+            )
+
+        with h2:
+            metric_card(
+                "AVERAGE UNITS",
+                f"{summary['average_units']:,.0f} kWh",
+                "Per bill"
+            )
+
+        with h3:
+            metric_card(
+                "AVERAGE BILL",
+                f"Rs. {summary['average_bill']:,.0f}",
+                f"Rs. {summary['average_cost']:.2f} per unit overall"
+            )
+
+        with h4:
+            metric_card(
+                "HIGHEST BILL",
+                f"Rs. {summary['highest_bill_amount']:,.0f}",
+                html.escape(str(summary["highest_bill_month"]))
+            )
+
+        # ------------------------------------------
+        # CHANGE COMPARED WITH THE PREVIOUS SAVED BILL
+        # ------------------------------------------
+
+        st.write("")
+
+        section_heading(
+            "Change Between Saved Bills",
+            "Each bill compared with the bill saved just before it."
+        )
+
+        changes = bill_changes(history_records)
+
+        changes_df = pd.DataFrame({
+            "Billing Month": df["billing_month"],
+            "Avg Cost / Unit (Rs.)": (
+                (df["total_bill"] / df["units"]).round(2)
+            ),
+            "Usage Change (%)": [c["usage_change"] for c in changes],
+            "Bill Change (%)": [c["bill_change"] for c in changes]
+        })
+
+        st.dataframe(
+            changes_df.iloc[::-1],
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # ------------------------------------------
+        # TREND CHART
+        # ------------------------------------------
+
+        if len(df) >= 2:
+
+            st.write("")
+
+            section_heading("Bill Trend")
+
+            trend_df = df.copy()
+
+            trend_df["Saved Bill"] = [
+                f"{number}. {month}"
+                for number, month in enumerate(
+                    trend_df["billing_month"], start=1
+                )
+            ]
+
+            trend_fig = px.line(
+                trend_df,
+                x="Saved Bill",
+                y="total_bill",
+                markers=True,
+                labels={
+                    "Saved Bill": "Saved Bill",
+                    "total_bill": "Bill Amount (Rs.)"
+                }
+            )
+
+            trend_fig.update_traces(line_color="#20B875")
+
+            trend_fig.update_layout(
+                plot_bgcolor="rgba(0,0,0,0)",
+                paper_bgcolor="rgba(0,0,0,0)",
+                font_color=st.get_option("theme.textColor"),
+                margin=dict(l=10, r=10, t=20, b=10),
+                xaxis_title=None,
+                showlegend=False
+            )
+
+            st.plotly_chart(trend_fig, use_container_width=True)
+
+        # ------------------------------------------
+        # DELETE A SAVED BILL
+        # ------------------------------------------
+
+        st.write("")
+
+        with st.expander("Delete a saved bill"):
+
+            delete_options = {
+                (
+                    f"{row['billing_month']} - "
+                    f"{int(row['units']):,} kWh - "
+                    f"Rs. {row['total_bill']:,.0f} (#{int(row['id'])})"
+                ): int(row["id"])
+                for _, row in df.iterrows()
+            }
+
+            delete_choice = st.selectbox(
+                "Choose a bill to delete",
+                list(delete_options),
+                key="delete_bill_choice"
+            )
+
+            delete_id = delete_options[delete_choice]
+
+            confirm_delete = st.checkbox(
+                "Yes, delete this bill permanently",
+                key=f"delete_bill_confirm_{delete_id}"
+            )
+
+            if st.button(
+                "Delete Bill",
+                disabled=not confirm_delete,
+                key="delete_bill_button"
+            ):
+                delete_bill(delete_id)
+                st.rerun()
+
+    else:
         st.info(
             "No bill history found. Analyze a bill to start building your history."
         )
